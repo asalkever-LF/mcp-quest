@@ -1157,9 +1157,12 @@ function hud(ch) {
   const shields = run ? run.shields : 3;
   let pips = "";
   for (let i = 0; i < 3; i++) pips += `<span class="shield-pip ${i < shields ? "" : "lost"}"></span>`;
+  // Live provisional total during a run. On a replay of an already-cleared
+  // chapter the points won't bank, so don't tease them in the HUD.
+  const shown = state.score + (run && !run.replay ? run.points : 0);
   return `<div id="hud">
-    <div class="hud-item">⭐ <b class="gold">${state.score}</b></div>
-    <div class="hud-item" style="border-color:${ch.accent}55">${esc(ch.title)} <span class="tag ${ch.expert ? "expert" : ""}">${ch.difficulty}</span></div>
+    <div class="hud-item">⭐ <b class="gold">${shown}</b></div>
+    <div class="hud-item" style="border-color:${ch.accent}55">${esc(ch.title)} <span class="tag ${ch.expert ? "expert" : ""}">${ch.difficulty}</span>${run && run.replay ? ' <span class="tag">REPLAY</span>' : ""}</div>
     <div class="hud-item">SHIELDS${pips}</div>
   </div>`;
 }
@@ -1200,7 +1203,10 @@ function progressDots(total, results, cur) {
   return s + "</div>";
 }
 
-function award(points) { state.score += points; save(); }
+// Points accrue into the current run only; they are banked to the permanent
+// score once, when the chapter is cleared for the first time (see
+// chapterComplete). Replaying a cleared chapter therefore earns no free points.
+function award(points) { if (run) run.points += points; }
 
 function loseShield() {
   run.shields--;
@@ -1332,7 +1338,7 @@ function galaxyMapSVG() {
       ${planetDeco(i, x, y)}
       ${done ? `<g transform="translate(${x + 20},${y - 24})"><circle r="11" fill="#7dffb2"/><path d="M-5 0 L-1 4 L6 -5" stroke="#05060f" stroke-width="2.5" fill="none"/></g>` : ""}
       ${locked ? `<g transform="translate(${x},${y})" opacity=".95"><rect x="-8" y="-3" width="16" height="13" rx="2.5" fill="#8b91b8"/><path d="M-5 -3 v-4 a5 5 0 0 1 10 0 v4" stroke="#8b91b8" stroke-width="3" fill="none"/></g>` : ""}
-      ${i === currentIdx ? `<g transform="translate(${x - 62},${y - 6})">${ART.ship(44).replace('<svg ', '<svg x="0" y="0" ')}</g>` : ""}
+      ${i === currentIdx ? `<g transform="translate(${x - 62},${y - 17})">${ART.ship(44).replace('<svg ', '<svg x="0" y="0" height="22" ')}</g>` : ""}
       <text x="${x}" y="${y + 50}" text-anchor="middle" fill="${ch.expert ? "#ffd75e" : "#e8eaf6"}" font-size="15" font-weight="700">${ch.expert ? "★ " : ""}${i + 1}. ${esc(ch.title.replace("The ", ""))}</text>
       <text x="${x}" y="${y + 67}" text-anchor="middle" fill="#8b91b8" font-size="11">${esc(ch.place)}</text>
     </g>`;
@@ -1388,7 +1394,7 @@ function showMap() {
 /* ---------- Chapter flow ---------- */
 function startChapter(i) {
   const ch = CHAPTERS[i];
-  run = { ch, shields: 3, stage: 0 };
+  run = { ch, shields: 3, stage: 0, points: 0, replay: state.completed.includes(ch.id) };
   showIntro(ch, 0);
 }
 
@@ -1741,10 +1747,13 @@ function afterMinigame(ch) {
 
 function chapterComplete(ch) {
   clearTimer();
-  if (!state.completed.includes(ch.id)) {
+  const firstClear = !state.completed.includes(ch.id);
+  if (firstClear) {
     state.completed.push(ch.id);
     if (!state.codexUnlocked.includes(ch.id)) state.codexUnlocked.push(ch.id);
+    if (run) state.score += run.points;
     save();
+    autoPostScore();
   }
   const idx = CHAPTERS.indexOf(ch);
   const next = CHAPTERS[idx + 1];
@@ -1814,18 +1823,24 @@ function showBoardForm() {
   clearTimer();
   const rank = currentRank();
   const canPost = state.score > 0;
+  const returning = !!(state.pilot && state.pilot.name);
+  if (returning) {
+    const savedAv = AVATARS.indexOf(state.pilot.avatar);
+    if (savedAv >= 0) pickedAvatar = savedAv;
+  }
   app.innerHTML = `<div class="panel" style="max-width:520px;margin:6vh auto 0">
-    <h2 class="gold">🏆 CARVE YOUR NAME IN THE STARS</h2>
+    <h2 class="gold">🏆 ${returning ? "UPDATE YOUR ENTRY" : "CARVE YOUR NAME IN THE STARS"}</h2>
     <p class="dim" style="margin:8px 0 4px">The chronicle records what the kwest itself witnessed:</p>
     <p style="margin-bottom:14px">⭐ <b class="gold">${state.score}</b> · ${state.completed.length}/6 chapters · <b class="gold">${rank.name}</b></p>
     ${canPost ? `
       <label class="small dim">CALL SIGN</label>
-      <input class="name-input" id="pilotName" maxlength="16" placeholder="e.g. Obi-Wan Kwestobi" autocomplete="off">
+      <input class="name-input" id="pilotName" maxlength="16" placeholder="e.g. Obi-Wan Kwestobi" autocomplete="off" value="${returning ? esc(state.pilot.name) : ""}">
       <div class="small dim" style="margin-top:12px">CHOOSE YOUR AVATAR</div>
       <div class="av-pick">${AVATARS.map((a, i) =>
         `<button class="${i === pickedAvatar ? "selected" : ""}" onclick="window.__pickAv(${i})">${a}</button>`).join("")}</div>
+      <p class="dim small" style="margin:12px 0 0">Once carved, your entry updates on its own each time you clear a new chapter — no need to post again.</p>
       <div class="btn-row">
-        <button class="gold-btn" onclick="postScore()">POST TO THE CHRONICLE</button>
+        <button class="gold-btn" onclick="postScore()">${returning ? "UPDATE THE CHRONICLE" : "POST TO THE CHRONICLE"}</button>
         <button class="ghost" onclick="showBoard()">◂ JUST LOOK</button>
       </div>` : `
       <p class="lore dim">No score yet, you have, Padawan. Fly at least one chapter, then return.</p>
@@ -1842,23 +1857,51 @@ function showBoardForm() {
   if (inp) inp.focus();
 }
 
-function postScore() {
-  const inp = document.getElementById("pilotName");
-  const name = (inp ? inp.value : "").trim().slice(0, 16) || "Unknown Padawan";
+// Build a chronicle entry from live game state + the pilot's saved identity.
+function makeEntry() {
   const e = {
-    name,
-    avatar: AVATARS[pickedAvatar] || AVATARS[0],
+    name: (state.pilot && state.pilot.name) || "Unknown Padawan",
+    avatar: (state.pilot && state.pilot.avatar) || AVATARS[0],
     score: state.score,               // stamped from game state — never typed
     cleared: state.completed.length,
     rank: currentRank().name,
     ts: Date.now()
   };
   e.sig = entrySig(e);
+  return e;
+}
+
+// One row per call sign: a returning pilot updates their row instead of
+// stacking duplicates. Progress only ever moves forward.
+function upsertEntry(e) {
   const board = loadBoard();
-  board.push(e);
+  const key = e.name.trim().toLowerCase();
+  const at = board.findIndex(x => (x.name || "").trim().toLowerCase() === key);
+  if (at >= 0) {
+    if (e.score >= (Number(board[at].score) || 0)) board[at] = e;
+    else return board[at].ts; // existing best stands
+  } else {
+    board.push(e);
+  }
   board.sort((a, b) => b.score - a.score);
   saveBoard(board);
-  showBoard(e.ts);
+  return e.ts;
+}
+
+// Called automatically on each first-time chapter clear — keeps the pilot's
+// entry current without a manual re-submit. No-op until they've carved a name.
+function autoPostScore() {
+  if (!state.pilot || !state.pilot.name) return;
+  upsertEntry(makeEntry());
+}
+
+function postScore() {
+  const inp = document.getElementById("pilotName");
+  const name = (inp ? inp.value : "").trim().slice(0, 16) || "Unknown Padawan";
+  state.pilot = { name, avatar: AVATARS[pickedAvatar] || AVATARS[0] };
+  save();
+  const ts = upsertEntry(makeEntry());
+  showBoard(ts);
 }
 
 function showBoard(highlightTs) {
@@ -1874,10 +1917,10 @@ function showBoard(highlightTs) {
     : `<p class="lore dim" style="text-align:center;padding:20px 0">No names carved yet. Be the first.</p>`;
   app.innerHTML = `<div class="panel" style="max-width:560px;margin:4vh auto 0">
     <h2 class="gold">🏆 JEDI TEMPLE RECORDS</h2>
-    <p class="dim small" style="margin:6px 0 16px">Local hall of fame — lives in this browser. Scores are stamped by the kwest itself.</p>
+    <p class="dim small" style="margin:6px 0 16px">Local hall of fame — lives in this browser. Scores are stamped by the kwest itself, and your entry updates automatically as you clear new chapters.</p>
     ${rows}
     <div class="btn-row">
-      ${state.score > 0 ? `<button class="gold-btn" onclick="showBoardForm()">CARVE YOUR NAME</button>` : ""}
+      ${state.score > 0 ? `<button class="gold-btn" onclick="showBoardForm()">${state.pilot && state.pilot.name ? "UPDATE YOUR ENTRY" : "CARVE YOUR NAME"}</button>` : ""}
       <button class="primary" onclick="${run ? "showMap()" : "showTitle()"}">◂ BACK</button>
     </div>
   </div>`;
